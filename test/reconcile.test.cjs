@@ -403,6 +403,127 @@ test('a process killed before config replacement leaves the old config valid and
   assert.deepEqual(f.read(), original);
 });
 
+test('retrying an interrupted first connection preserves a later chat selection', t => {
+  const f = fixture(t);
+  interrupted(f, { model }, 'after');
+  f.write({ ...f.read(), ai_provider: 'openai', ai_model: 'later' });
+  const retry = f.apply({ model });
+  assert.deepEqual([f.read().ai_provider, f.read().ai_model], ['openai', 'later']);
+  assert.ok(retry.conflicts.some(issue => issue.id === 'chat'));
+});
+
+test('withdrawal disables an edited MCP server after interrupted installation', t => {
+  const f = fixture(t);
+  const direct = { ...existingServer, name: 'direct', env: { TOKEN: 'fixture' } };
+  interrupted(f, { mcp: [direct] }, 'after');
+  const cfg = f.read();
+  cfg.mcp_servers[1].args = ['local'];
+  f.write(cfg);
+  f.apply({ mcp: [] });
+  assert.deepEqual(f.read().mcp_servers[1], { ...cfg.mcp_servers[1], enabled: false });
+});
+
+test('only a committed installation can withdraw a same-name server without credentials', t => {
+  const direct = { ...existingServer, name: 'direct', enabled: true };
+  const local = { ...direct, args: ['local'] };
+  for (const when of ['before', 'after']) {
+    const f = fixture(t);
+    interrupted(f, { mcp: [direct] }, when);
+    f.write({ ...original, mcp_servers: [existingServer, local] }, 'later.json');
+    fs.renameSync(f.path('later.json'), f.path('config.json'));
+    f.apply({});
+    const result = f.apply({ mcp: [] });
+    assert.deepEqual(f.read().mcp_servers, [existingServer, { ...local, enabled: when === 'before' }]);
+    assert.deepEqual(result.conflicts.map(c => c.reason), when === 'before' ? [] : ['edited']);
+    assert.equal(fs.readdirSync(f.dataDir).some(file => file.endsWith('.pending')), false);
+  }
+});
+
+test('failed config replacement leaves the previous config and permits retry', { skip: windows }, t => {
+  const f = fixture(t);
+  const move = fs.renameSync;
+  const denied = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.path('config.json')) throw new Error('busy');
+    return move(from, to);
+  });
+  assert.throws(() => f.apply({ model, mcp: [mcp] }), /Cannot save Oleafly config.json/);
+  denied.mock.restore();
+  assert.deepEqual(f.read(), original);
+  assert.equal(fs.readdirSync(f.dataDir).some(file => file.endsWith('.pending')), false);
+  assert.deepEqual(f.apply({ model, mcp: [mcp] }), { changed: true, conflicts: [] });
+  f.apply({ model: null, mcp: [] });
+  assert.deepEqual(f.read(), original);
+  assert.deepEqual(secrets(f, 'mcp-server-secrets.json'), {});
+});
+
+test('a failed journal flush cannot claim an uninstalled server', { skip: windows }, t => {
+  const f = fixture(t);
+  const direct = { ...existingServer, name: 'direct' };
+  const sync = fs.fsyncSync;
+  const failure = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && f.exists(stateFile) && f.read(stateFile).pending?.ready) {
+      throw new Error('failed to flush the journal');
+    }
+    return sync(fd);
+  });
+  assert.throws(() => f.apply({ mcp: [direct] }), /Cannot save Oleafly/);
+  failure.mock.restore();
+  assert.deepEqual(f.read(), original);
+  const staged = f.read(stateFile).pending.config;
+  assert.ok(f.exists(staged));
+  const local = { ...original, mcp_servers: [existingServer, direct] };
+  f.write(local);
+  assert.deepEqual(f.apply({ mcp: [] }), { changed: false, conflicts: [] });
+  assert.deepEqual(f.read(), local);
+  assert.ok(!f.exists(staged));
+});
+
+test('legacy pending records still recover matching changes and reject invalid staging paths', t => {
+  const f = fixture(t);
+  interrupted(f, { model, mcp: [mcp] }, 'after');
+  const state = f.read(stateFile);
+  state.pending.config = 'config.json';
+  state.pending.ready = false;
+  f.write(state, stateFile);
+  assert.throws(() => f.apply({}), /ownership record/);
+  assert.equal(f.read().ai_model, model.id);
+  delete state.pending.config;
+  delete state.pending.ready;
+  f.write(state, stateFile);
+  assert.deepEqual(f.apply({ model: null, mcp: [] }), { changed: true, conflicts: [] });
+  assert.deepEqual(f.read(), original);
+});
+
+test('legacy recovery protects chat edits and distinguishes staged credentials from a name collision', t => {
+  const f = fixture(t);
+  const direct = { ...existingServer, name: 'direct', env: { TOKEN: 'fixture' } };
+  const local = { ...existingServer, name: 'local', enabled: true, args: ['user'] };
+  interrupted(f, { model, mcp: [direct, { ...existingServer, name: 'local' }] }, 'after');
+  const state = f.read(stateFile);
+  delete state.pending.config;
+  delete state.pending.ready;
+  f.write(state, stateFile);
+  const edited = { ...f.read().mcp_servers[1], args: ['later'] };
+  f.write({ ...f.read(), ai_provider: 'openai', ai_model: 'later', mcp_servers: [existingServer, edited, local] });
+  f.apply({ model, mcp: [] });
+  assert.equal(f.read().ai_model, 'later');
+  assert.deepEqual(f.read().mcp_servers, [existingServer, { ...edited, enabled: false }, local]);
+});
+
+test('reconnecting keeps a previous Magpie chat model available for reset', t => {
+  const f = fixture(t);
+  f.apply({ model });
+  f.write({ ...f.read(), ai_tools_model: { provider: providerId, model: model.id } });
+  f.apply({ model: { ...model, id: 'fixture/second' } });
+  f.write({ ...f.read(), ai_model: model.id, ai_tools_model: { provider: providerId, model: 'fixture/second' } });
+  f.apply({ model: null });
+  f.apply({ model: { ...model, id: 'fixture/third' } });
+  f.apply({ model: null });
+  const cfg = f.read();
+  assert.equal(cfg.ai_model, model.id);
+  assert.ok(cfg.ai_provider_models[providerId].some(item => item.id === cfg.ai_model));
+});
+
 test('recovery after config replacement respects later user edits and completes interrupted cleanup', t => {
   const f = fixture(t);
   interrupted(f, { model, mcp: [mcp] }, 'after');

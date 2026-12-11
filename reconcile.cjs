@@ -168,13 +168,16 @@ function windowsFiles() {
         } finally {
           k.CloseHandle(handle);
         }
-        // Never overwrite a concurrently created native key. All other files replace in-place.
-        const flags = basename(target) === KEY ? 8 : 9; // WRITE_THROUGH | optional REPLACE_EXISTING
-        if (!k.MoveFileExW(wide(temp), wide(target), flags)) throw new Error();
+        this.move(temp, target);
       } catch (error) {
         try { fs.unlinkSync(temp); } catch { /* Preserve the write error. */ }
         throw error;
       }
+    },
+    move(temp, target) {
+      // Never overwrite a concurrently created native key. All other files replace in-place.
+      const flags = basename(target) === KEY ? 8 : 9; // WRITE_THROUGH | optional REPLACE_EXISTING
+      if (!k.MoveFileExW(wide(temp), wide(target), flags)) throw new Error();
     },
   };
   return winFiles;
@@ -415,8 +418,19 @@ function readState(raw) {
   if (state.version === 1 && owned(state.owned) && (pending === undefined || object(pending) && owned(pending.owned) &&
       object(pending.effects) && Object.entries(pending.effects).every(([name, value]) => slot(name) && (value === null || hash(value))) &&
       Array.isArray(pending.refs) && pending.refs.every(value => string(value) && SECRET_REF.test(value)) &&
+      (pending.config === undefined ? pending.ready === undefined :
+        string(pending.config) && /^config\.json\.magpie-[a-f0-9]{24}\.pending$/.test(pending.config) && typeof pending.ready === 'boolean') &&
       (pending.dropKey === undefined || hash(pending.dropKey)))) return state;
   fail(`Oleafly ${STATE} is invalid. Restore the ownership record before retrying.`);
+}
+
+function discardConfig(root, state) {
+  // Record the cancellation before unlinking so a crash cannot look like a successful rename.
+  if (state.pending.ready) {
+    state.pending.ready = false;
+    replace(root, STATE, JSON.stringify(state));
+  }
+  fs.rmSync(join(root, state.pending.config), { force: true });
 }
 
 function validConfig(cfg) {
@@ -465,11 +479,13 @@ function reconcileLocked(root, model, mcp, rawState) {
     }
   };
 
-  // Recover only the slots that match the interrupted transaction's intended result.
   const owned = { ...state.owned };
   const pending = state.pending;
   const garbage = new Set(pending?.refs);
   if (pending) {
+    // The atomic rename consumes the staged file even if Oleafly subsequently edits the live config.
+    const committed = pending.ready && !fs.lstatSync(join(root, pending.config), { throwIfNoEntry: false });
+    if (pending.config && !committed) discardConfig(root, state);
     const removed = !providers().length && cfg.ai_provider !== PROVIDER && cfg.ai_tools_model?.provider !== PROVIDER;
     const becameKeyless = pending.effects.provider && pending.effects.provider === actual('provider') &&
       providers()[0].keyOptional;
@@ -477,8 +493,17 @@ function reconcileLocked(root, model, mcp, rawState) {
       delete ai[PROVIDER];
       writeSecrets(root, AI_SECRETS, key, ai);
     }
+    function applied(slot, expected) {
+      if (slot === 'key') return actual(slot) === expected;
+      if (pending.config) return committed;
+      // Older journals lack a rename record. A name alone cannot establish ownership of an edited server.
+      if (actual(slot) === expected) return true;
+      if (owned[slot] || !pending.owned[slot]) return false;
+      if (slot === 'selection') return !isDeepStrictEqual(selection(), pending.owned.selection.previous);
+      return slot.startsWith('mcp:') && [...references(servers(slot.slice(4)))].some(ref => garbage.has(ref));
+    }
     for (const [slot, expected] of Object.entries(pending.effects)) {
-      if (actual(slot) !== expected) continue;
+      if (!applied(slot, expected)) continue;
       if (own(pending.owned, slot) === undefined) delete owned[slot];
       else owned[slot] = pending.owned[slot];
     }
@@ -524,10 +549,11 @@ function reconcileLocked(root, model, mcp, rawState) {
     } else {
       const provider = { id: PROVIDER, name: 'Magpie', baseURL: model.baseURL, keyOptional: !model.apiKey, reasoningEffort: false };
       const toolsModel = cfg.ai_tools_model?.provider === PROVIDER ? cfg.ai_tools_model.model : undefined;
+      const previous = owned.selection?.previous ?? selection();
       const ids = new Set([model.id]);
       if (toolsModel) ids.add(toolsModel);
+      if (previous[0] === PROVIDER && previous[1]) ids.add(previous[1]);
       const catalog = [...ids].map(id => ({ id, name: id, enabled: true, source: 'manual' }));
-      const previous = owned.selection?.previous ?? selection();
       if (actual('provider') !== mark([provider])) {
         cfg.ai_custom_providers = (cfg.ai_custom_providers ?? []).filter(entry => entry.id !== PROVIDER).concat(provider);
         record('provider', mark([provider]));
@@ -680,10 +706,28 @@ function reconcileLocked(root, model, mcp, rawState) {
     fail('The updated Oleafly config.json would exceed 4 MiB. Reduce its configuration before retrying.');
   }
   if (!rawKey) replace(root, KEY, key);
-  replace(root, STATE, JSON.stringify({ version: 1, owned: before, pending: { owned, effects, refs: [...garbage], dropKey } }));
+  const journal = { version: 1, owned: before, pending: { owned, effects, refs: [...garbage], dropKey } };
+  if (serialized) {
+    journal.pending.config = `${CONFIG}.magpie-${randomBytes(12).toString('hex')}.pending`;
+    journal.pending.ready = false;
+  }
+  replace(root, STATE, JSON.stringify(journal));
   if (mcpStaged) writeSecrets(root, MCP_SECRETS, key, secrets);
   if (aiStaged) writeSecrets(root, AI_SECRETS, key, ai);
-  if (serialized) replace(root, CONFIG, serialized);
+  if (serialized) {
+    replace(root, journal.pending.config, serialized);
+    journal.pending.ready = true;
+    replace(root, STATE, JSON.stringify(journal));
+    const from = join(root, journal.pending.config), to = join(root, CONFIG);
+    try {
+      if (windows) windowsFiles().move(from, to);
+      else fs.renameSync(from, to);
+    } catch {
+      discardConfig(root, journal);
+      fail(`Cannot save Oleafly ${CONFIG}. Check available space and permissions, then retry.`);
+    }
+    syncDirectory(root);
+  }
   if (dropKey && ai[PROVIDER]) {
     delete ai[PROVIDER];
     writeSecrets(root, AI_SECRETS, key, ai);
