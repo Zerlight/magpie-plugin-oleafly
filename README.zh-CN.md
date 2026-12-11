@@ -21,7 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-000000?style=flat-square" alt="支持平台：macOS、Linux、Windows" />
   <a href="https://github.com/yetone/magpie/releases/tag/v0.1.4738"><img src="https://img.shields.io/badge/Magpie-0.1.2242%2B-24292F?style=flat-square" alt="Magpie 0.1.2242+" /></a>
-  <a href="https://github.com/Oleafly/Oleafly"><img src="https://img.shields.io/badge/Oleafly-0.4.13-34B44A?style=flat-square" alt="Oleafly 0.4.13" /></a>
+  <a href="https://github.com/Oleafly/Oleafly"><img src="https://img.shields.io/badge/Oleafly-0.4.13%20%7C%200.4.14-34B44A?style=flat-square" alt="Oleafly 0.4.13 和 0.4.14" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22+" />
 </p>
 
@@ -34,8 +34,8 @@
 ## 兼容范围
 
 - **支持平台**：macOS、Linux、Windows
-- **Oleafly**：`0.4.13`
-- **Magpie**：最低 `0.1.2242`，已验证至 [`0.1.4738`](https://github.com/yetone/magpie/releases/tag/v0.1.4738)（截至 2026-11-24 为最新正式版）
+- **Oleafly 0.4.13** 已在三个平台上与 Magpie `0.1.2242` 至 `0.1.4738` 范围内的版本进行过兼容性测试。
+- **Oleafly 0.4.14** 搭配 Magpie `0.1.6259`，已在 Apple Silicon Mac 上通过 [CLI 和 Web 集成测试](integration/README.md)。
 
 > [!NOTE]
 > 下限由 MCP Router 决定：更早版本（如 `0.1.2241`）在开启 Router 后，指定为 **Direct** 的 HTTP 服务只会出现在 Hub 中；从 `0.1.2242` 起才会保留独立的直连条目（[上游改动](https://github.com/yetone/magpie/commit/b889ffe813143e4c4b50683db7409f5163b43870)）。

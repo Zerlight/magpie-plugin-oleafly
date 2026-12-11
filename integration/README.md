@@ -1,10 +1,15 @@
 # Windows, macOS and Linux Integration Tests
 
-The end-to-end suite targets **Oleafly 0.4.13** with **Magpie 0.1.2242 or newer**, verified through [**0.1.4738**](https://github.com/yetone/magpie/releases/tag/v0.1.4738) (latest release as of 24 November 2026), against a disposable profile.
+The end-to-end suite runs the installed Magpie and Oleafly executables against a disposable profile.
 
 ## Running the Suite
 
-Run the checked-in harness with Magpie 0.1.4705 or 0.1.4723 and native Node.js 22+ or Bun 1.4.2. Magpie and the stdio MCP fixture use the executable supplied in `MAGPIE_BUN`.
+Use Node.js 22+ or Bun to run the harness. Magpie and the stdio MCP fixture use the executable supplied in `MAGPIE_BUN`. The harness checks these version combinations before installing the plugin.
+
+| Magpie | Oleafly CLI | Bun |
+| --- | --- | --- |
+| 0.1.4705 or 0.1.4723 | 0.4.13 | 1.4.2 |
+| 0.1.6259 | 0.4.14 | 1.4.5 |
 
 ```sh
 MAGPIE_BUN=/absolute/path/to/bun node integration/acceptance.mjs
@@ -41,7 +46,7 @@ Windows unit tests also use the Magpie Bun runtime. Set `MAGPIE_BUN` and run `np
 
 | Option / Variable | Description |
 | --- | --- |
-| `MAGPIE_BUN` | *(Required)* Absolute path to the Bun 1.4.2 binary |
+| `MAGPIE_BUN` | *(Required)* Absolute path to the matching Bun binary |
 | `MAGPIE_BIN` | Magpie executable, required on Windows. Linux defaults to `/usr/bin/magpie` and macOS to the app bundle |
 | `OLEAFLY_BIN` | Oleafly CLI executable, required on Windows. Linux defaults to `/usr/bin/oleafly-cli` and macOS to the app bundle |
 | `OLEAFLY_PLUGIN_DIR` | Override the plugin package directory under test |
@@ -79,6 +84,10 @@ This mode verifies Magpie's web Agents picker and Library controls through the i
 - **Locks & gateway errors:** Hold Oleafly's transaction lock across a model change and a resident host restart before releasing it. Test an unreachable gateway and recovery through Agents.
 - **Restricted direct MCPs:** Add per-tool restrictions to an edited direct MCP entry and confirm a fresh Oleafly CLI no longer exposes its tool while keeping the disabled entry's local edits intact.
 - **Reset, disable & uninstall:** Reset the model independently of Library. Hold Oleafly's config lock across disable and uninstall, then confirm the later chat selection is restored and the skill copy, managed MCP entries, and staged credential are cleaned up.
+
+## macOS CLI and web verification (12 December 2026)
+
+All 19 checks passed on Apple Silicon with Magpie 0.1.6259, Oleafly CLI 0.4.14 and Bun 1.4.5. The suite called the standalone HTTP tool by its exact Oleafly identifier with the Router both on and off. The native desktop window checks below cover Oleafly 0.4.13.
 
 ## Compatibility range verification (24 November 2026)
 
