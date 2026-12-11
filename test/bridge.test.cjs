@@ -192,6 +192,80 @@ test('retries a failed Library sync after establishing the copy link', (t) => {
   } finally { stop(); }
 });
 
+test('the bridge goes idle after returning to a verified model from a failed switch', async t => {
+  const { root, advance } = bridgeFixture(t);
+  t.mock.method(childProcess, 'execFile', () => {});
+  const file = path.join(root, '.magpie-oleafly', 'agent.json');
+  fs.mkdirSync(path.dirname(file));
+  const select = model => fs.writeFileSync(file, JSON.stringify({
+    agentId: 'oleafly', gatewayKey: 'magpie-oleafly', baseURL: 'http://127.0.0.1:4551/v1', model,
+  }));
+  let online = true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ name: online ? 'magpie' : 'other' }));
+  select('first');
+  const notices = [];
+  const stop = startBridge(root, message => notices.push(message));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    advance(500);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'data', 'config.json'))).ai_model, 'first');
+    online = false;
+    select('second');
+    advance(500);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(notices.some(message => message.includes('cannot reach')));
+    advance(2500);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(notices.filter(message => message.includes('cannot reach')).length, 1);
+    online = true;
+    select('first');
+    advance(500);
+    advance(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    advance(500);
+    let reads = 0;
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path === file) reads++;
+      return read(path, ...args);
+    });
+    for (let i = 0; i < 10; i++) advance(500);
+    assert.equal(reads, 0);
+  } finally { stop(); }
+});
+
+test('disable unlinks the owned skill staging link even if Library metadata is unreadable', t => {
+  const { root } = bridgeFixture(t);
+  t.mock.method(childProcess, 'execFile', () => {});
+  const stop = startBridge(root, () => {});
+  const link = path.join(root, '.magpie-oleafly', 'skills');
+  try {
+    assert.ok(fs.lstatSync(link).isSymbolicLink());
+    fs.writeFileSync(path.join(root, 'library.json'), '{');
+    fs.writeFileSync(path.join(root, 'plugins.json'), '{"plugins":[]}');
+  } finally { stop(); }
+  assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined);
+});
+
+test('a Library stat failure cannot block disconnection or authorize removal of a foreign link', t => {
+  const { root, advance } = bridgeFixture(t);
+  t.mock.method(childProcess, 'execFile', () => {});
+  const link = path.join(root, '.magpie-oleafly', 'skills');
+  const stop = startBridge(root, () => {});
+  try {
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, options) => {
+      if (file === path.join(root, 'library.json')) throw Object.assign(new Error(), { code: 'EACCES' });
+      return stat(file, options);
+    });
+    fs.writeFileSync(path.join(root, 'plugins.json'), '{"plugins":[]}');
+    advance(500);
+    assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined);
+    fs.symlinkSync(path.join(root, 'data'), link, process.platform === 'win32' ? 'junction' : 'dir');
+  } finally { stop(); }
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+});
+
 test('desktop detection recovers after a conflict or a transient directory error', t => {
   const { root, advance } = bridgeFixture(t);
   fs.writeFileSync(path.join(process.env.OLEAFLY_DATA_DIR, 'config.json'), '{}');

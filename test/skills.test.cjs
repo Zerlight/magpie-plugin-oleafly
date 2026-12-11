@@ -65,6 +65,31 @@ test('disable removes unchanged owned copies while preserving edited assets and 
   assert.ok(fs.existsSync(at('unowned')));
 });
 
+test('retirement preserves a concurrent save through an open descriptor', { skip: process.platform === 'win32' }, t => {
+  const { at, copy, root, sync } = fixture(t);
+  copy('notes');
+  const editor = fs.openSync(at('notes', 'SKILL.md'), 'a');
+  try {
+    const open = fs.openSync;
+    let saved = false;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      if (!saved && file.includes('.magpie-oleafly-retired-') && file.endsWith('guide.txt')) {
+        fs.writeSync(editor, 'new text');
+        saved = true;
+      }
+      return open(file, ...args);
+    });
+    const result = sync();
+    assert.ok(saved);
+    assert.ok(fs.fstatSync(editor).nlink > 0);
+    assert.deepEqual(result.removed, []);
+    const retired = fs.readdirSync(root).find(name => name.startsWith('.magpie-oleafly-retired-'));
+    assert.ok(result.issues[0].message.includes(retired));
+    assert.deepEqual(sync({ retiredOnly: true }), result);
+    assert.equal(fs.readFileSync(path.join(root, retired, 'notes', 'SKILL.md'), 'utf8'), 'instructionsnew text');
+  } finally { fs.closeSync(editor); }
+});
+
 test('cleanup preserves a bundled folder with Oleafly’s provenance marker', (t) => {
   const { at, copy, sync } = fixture(t);
   copy('bundled');

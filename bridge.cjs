@@ -246,7 +246,12 @@ function startBridge(directory, report) {
     path.join(dataDir, 'config.json'), path.join(dataDir, 'ai-secrets.json'), path.join(dataDir, 'mcp-server-secrets.json')];
   function signature() {
     return watched.map(file => {
-      const info = fs.statSync(file, { throwIfNoEntry: false });
+      let info;
+      try { info = fs.statSync(file, { throwIfNoEntry: false }); }
+      catch (error) {
+        if (file === libraryFile) return 'unreadable';
+        throw error;
+      }
       return info ? [info.ino, info.ctimeMs, info.mtimeMs, info.size].join('/') : '';
     }).join('|');
   }
@@ -258,31 +263,38 @@ function startBridge(directory, report) {
     lastIssues = notice;
   }
 
-  let verified, probing, nextProbe = 0;
+  let gateway;
   let previous;
   let desktopPresent = false, cliPresent = false, nextDiscovery = 0;
   let retryDesktop = false;
   let stopped = false;
   function verifiedModel(model, issues, exiting) {
-    if (!model) { verified = undefined; nextProbe = 0; return null; }
+    if (!model) { gateway = undefined; return null; }
     const id = JSON.stringify([model.baseURL, model.id]);
-    if (verified === id) return model;
-    if (!exiting && !probing && Date.now() >= nextProbe) {
-      probing = id;
+    if (gateway?.id !== id) gateway = { id, nextProbe: 0 };
+    if (gateway.verified) return model;
+    if (!exiting && !gateway.probing && Date.now() >= gateway.nextProbe) {
+      const current = gateway;
+      current.probing = true;
       gatewayAvailable(model.baseURL).then(ok => {
-        if (ok) { verified = id; nextProbe = 0; }
-        else nextProbe = Date.now() + 2500;
-        probing = undefined;
+        if (stopped || current !== gateway) return;
+        current.probing = false;
+        current.verified = ok;
+        current.nextProbe = ok ? 0 : Date.now() + 2500;
         previous = undefined;
-        if (!stopped) tick();
+        tick();
       });
     }
-    if (nextProbe > Date.now()) issues.push('Oleafly cannot reach the selected Magpie gateway. Start the gateway or check its address. The connection will retry.');
+    if (gateway.nextProbe) issues.push('Oleafly cannot reach the selected Magpie gateway. Start the gateway or check its address. The connection will retry.');
     return undefined;
   }
 
   let settingSkills = false, skillRetry = 0, skillSetupIssue = '', recoverRetired = true;
   function skills(on, issues, exiting) {
+    const link = path.join(stage, 'skills');
+    if (!on && fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() && pointsToSkills(link, skillsDir)) {
+      fs.unlinkSync(link);
+    }
     const library = json(libraryFile, 'the Magpie Library') ?? {};
     if (on && !exiting) {
       const newLink = linkSkills(stage, skillsDir);
@@ -303,10 +315,6 @@ function startBridge(directory, report) {
     }
     if (skillSetupIssue) issues.push(skillSetupIssue);
     if (on && !recoverRetired) return;
-    const link = path.join(stage, 'skills');
-    if (!on && fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() && pointsToSkills(link, skillsDir)) {
-      fs.unlinkSync(link);
-    }
     const result = removeSkillCopies({ skillsDir, librarySkillsDir, library, retiredOnly: on });
     recoverRetired = false;
     for (const issue of result.issues) issues.push(`Skill ${issue.name}. ${issue.message}`);
@@ -324,9 +332,10 @@ function startBridge(directory, report) {
         cliPresent = executableOnPath(process.platform === 'win32' ? 'oleafly.exe' : 'oleafly');
         nextDiscovery = Date.now() + 3000;
       }
-      const current = [desktopPresent, cliPresent, signature()].join('|');
+      const current = exiting ? undefined : [desktopPresent, cliPresent, signature()].join('|');
       const needsDesktopRetry = retryDesktop && discoveryDue;
-      if (!exiting && previous === current && !needsDesktopRetry && !nextProbe && (!skillRetry || Date.now() < skillRetry)) return;
+      const probeDue = gateway?.nextProbe && !gateway.probing && Date.now() >= gateway.nextProbe;
+      if (!exiting && previous === current && !needsDesktopRetry && !probeDue && (!skillRetry || Date.now() < skillRetry)) return;
       const on = enabled();
       if (!on) fs.rmSync(mcpFile, { force: true });
       // Magpie checks the descriptor's dir even when the desktop app has no CLI on PATH.
@@ -346,10 +355,10 @@ function startBridge(directory, report) {
       try { skills(on, issues, exiting); }
       catch (error) { issues.push(error.code ? 'Cannot access the Oleafly skills folder. Check its permissions and retry.' : error.message); }
       const result = reconcile({ dataDir, readDesired() {
-        if (!enabled()) return { model: null, mcp: [] };
+        if (!enabled()) { gateway = undefined; return { model: null, mcp: [] }; }
         let model, mcp;
         try { model = verifiedModel(readModel(modelFile), issues, exiting); }
-        catch (error) { issues.push(error.message); }
+        catch (error) { gateway = undefined; issues.push(error.message); }
         try {
           const rawAddr = process.env.MAGPIE_ADDR;
           const staged = translateMcp(json(mcpFile, 'the Oleafly MCP staging file'),

@@ -9,7 +9,7 @@ const validId = (name) => typeof name === 'string' && name.length > 0 && name !=
   (process.platform !== 'win32' || !/[. ]$|[<>"|?*]|^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(name));
 const sortNames = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
-const sameVersion = (a, b) => sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+const sameVersion = (a, b) => b && sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 
 function stat(file) {
   return fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
@@ -31,9 +31,11 @@ function readRegular(file, before, consume) {
 function copyHash(root, copiedAt) {
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(64 * 1024);
+  const versions = [];
   function walk(dir, prefix) {
     const before = stat(dir);
     if (!before?.isDirectory()) throw new Error('Skill directory changed');
+    versions.push([dir, before]);
     for (const name of fs.readdirSync(dir).sort(sortNames)) {
       if (!prefix && name === marker) continue;
       const file = path.join(dir, name);
@@ -41,6 +43,7 @@ function copyHash(root, copiedAt) {
       const item = stat(file);
       if (name.includes('\uFFFD') || name === '.git' || !item) throw new Error('Unsupported skill entry');
       if (item.ctimeNs > copiedAt) return false;
+      if (!item.isDirectory()) versions.push([file, item]);
       if (item.isDirectory()) {
         if (!walk(file, `${relative}/`)) return false;
       } else if (item.isSymbolicLink()) {
@@ -57,7 +60,12 @@ function copyHash(root, copiedAt) {
     if (!sameVersion(before, stat(dir))) throw new Error('Skill directory changed');
     return true;
   }
-  return walk(root, '') ? hash.digest('hex') : null;
+  if (!walk(root, '')) return null;
+  // An editor can save an earlier file through an open descriptor while later assets are being hashed.
+  for (const [file, version] of versions) {
+    if (!sameVersion(version, stat(file))) return null;
+  }
+  return stat(path.join(root, marker))?.ctimeNs === copiedAt ? hash.digest('hex') : null;
 }
 
 function copyReceipt(directory, expectedSource) {
