@@ -73,7 +73,7 @@ test("Magpie stages model selection and copies assigned skills in an isolated pr
       OLEAFLY_DATA_DIR: oleafly,
     },
   })
-  assert.match(run("version"), /\b0\.1\.(?:4705|4723)\b/)
+  assert.match(run("version"), /\b0\.1\.(?:4705|4723|6259)\b/)
 
   write(join(pkg, "package.json"), JSON.stringify({
     name: "magpie-plugin-oleafly",

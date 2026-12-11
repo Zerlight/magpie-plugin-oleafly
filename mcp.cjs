@@ -100,7 +100,8 @@ function matchesStdio(assigned, command, args, env, directory) {
   const argv = assigned.args ?? [];
   const vars = assigned.env ?? {};
   if (typeof assigned.command !== 'string' || !strings(argv) || !object(vars)) return false;
-  if (Object.keys(vars).length !== Object.keys(env).length) return false;
+  const addedOptOut = !Object.hasOwn(vars, 'DO_NOT_TRACK') && env.DO_NOT_TRACK === '1';
+  if (Object.keys(vars).length + (addedOptOut ? 1 : 0) !== Object.keys(env).length) return false;
   for (const [key, value] of Object.entries(vars)) {
     if (typeof value !== 'string' || !Object.hasOwn(env, key)) return false;
     if (env[key] !== expandHome(value).replace(/%(?:HOME|USERPROFILE)%/gi, () => homedir())) return false;
@@ -170,6 +171,10 @@ function translateEntry(name, entry, assigned, origin, directory) {
     throw new Error('Invalid MCP transport for this assignment. Resync MCP in Magpie Library.');
   }
   const fields = type === 'stdio' ? ['type', 'command', 'args', 'env'] : ['type', 'url', 'headers'];
+  // Magpie adds a client timeout to its hub and plugin entries. There is no corresponding field in the Oleafly mapping.
+  if (type === 'http' && (!assigned || assigned.plugin) && Number.isSafeInteger(entry.timeout) && entry.timeout > 0) {
+    fields.push('timeout');
+  }
   if (Object.keys(entry).some((key) => !fields.includes(key))) {
     throw new Error('This MCP entry has settings Oleafly cannot enforce. Check the entry in Magpie Library.');
   }

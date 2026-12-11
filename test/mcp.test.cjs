@@ -59,6 +59,31 @@ test('Router on keeps only the scoped hub and assigned direct entries', () => {
   });
 });
 
+test('accepts Magpie timeouts only on scoped hub and plugin URLs', () => {
+  const hub = library([server('local', 'stdio')], ['magpie'], true);
+  const plugin = library([server('calc', 'http', { plugin: calcPlugin, url: pluginUrl })]);
+  const direct = library([server('remote', 'http', { url: remoteUrl })]);
+  const timed = (url, timeout) => ({ ...http(url), timeout });
+  assert.deepEqual(translate({ magpie: timed(hubUrl, 620000) }, hub), translate({ magpie: http(hubUrl) }, hub));
+  assert.deepEqual(translate({ calc: timed(pluginUrl, 610000) }, plugin), translate({ calc: http(pluginUrl) }, plugin));
+  assert.equal(translate({ remote: timed(remoteUrl, 610000) }, direct).servers.length, 0);
+  assert.equal(translate({ calc: timed(hubUrl, 610000) }, plugin).servers.length, 0);
+  for (const timeout of [0, -1, 1.5, '620000', null]) {
+    assert.equal(translate({ magpie: timed(hubUrl, timeout) }, hub).servers.length, 0);
+  }
+});
+
+test('keeps the Magpie stdio opt-out without permitting other environment changes', () => {
+  const run = (env, assigned = {}) => translate({ local: { ...stdio, env } },
+    library([server('local', 'stdio', { env: assigned })])).servers;
+  const optOut = { DO_NOT_TRACK: '1' };
+  assert.deepEqual(run(optOut)[0].env, optOut);
+  assert.deepEqual(run({ DO_NOT_TRACK: '0' }), []);
+  assert.deepEqual(run({ ...optOut, EXTRA: 'other' }), []);
+  assert.deepEqual(run(optOut, { DO_NOT_TRACK: '0' }), []);
+  assert.deepEqual(run(optOut, { REQUIRED: 'value' }), []);
+});
+
 test('rejects stale or broad Router paths without falling back to individually routed entries', () => {
   for (const url of [hubUrl.replace('/oleafly', ''), hubUrl.replace('/oleafly', '/codex'), hubUrl.replace(':43625', ':3425'), `${hubUrl}?tools=all`]) {
     const result = translate({ magpie: http(url), local: stdio }, library([server('local', 'stdio')], ['magpie', 'local'], true));

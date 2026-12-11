@@ -393,10 +393,14 @@ function writePluginTool() {
     } },
   });\n`);
 }
+function toolId(server, tool) {
+  const suffix = createHash('sha256').update(server + '\0' + tool).digest('hex').slice(0, 12);
+  return 'mcp_ext_' + server + '_' + tool.replace('__', '_').slice(0, 24) + '_' + suffix;
+}
 async function mcpMatrix(routed) {
   await mg('library', 'mcp', 'router', routed ? 'on' : 'off');
   await refreshHost();
-  await eventually(() => mcp('remoteprobe') &&
+  await eventually(() => mcp('remoteprobe')?.url === fixture.base + '/mcp' && mcp('remoteprobe').enabled !== false &&
     (routed ? mcp('magpie') && !mcp('stdioprobe') && !mcp(pluginFixtureName)
       : !mcp('magpie') && mcp('stdioprobe') && mcp(pluginFixtureName)),
   'Oleafly MCP config did not converge for Router ' + (routed ? 'on' : 'off'));
@@ -407,15 +411,16 @@ async function mcpMatrix(routed) {
     check(hub.host === env.MAGPIE_ADDR && hub.pathname === '/mcp/magpie/hub/oleafly',
       'Router URL did not use the Oleafly scope and isolated gateway port');
   }
-  // Use the actual Oleafly 0.4.13 identifier the tool would receive if assigned.
+  // A hub tool with the same name must not satisfy the standalone HTTP check.
   const server = routed ? 'magpie' : blockedTool;
   const tool = routed ? blockedTool + '__' + blockedTool : blockedTool;
-  const suffix = createHash('sha256').update(server + '\0' + tool).digest('hex').slice(0, 12);
-  const forbidden = 'mcp_ext_' + server + '_' + tool.replace('__', '_').slice(0, 24) + '_' + suffix;
+  const forbidden = toolId(server, tool);
+  const direct = toolId('remoteprobe', 'remoteprobe');
   const exposed = await conversation(models[0], mcpPermissions, [
-    ...tools.map(name => ({ name, marker: toolMarker(name) })),
+    ...tools.map(name => ({ name, marker: toolMarker(name), force: name === 'remoteprobe' ? direct : undefined })),
     { name: 'unassigned MCP rejection', force: forbidden, marker: 'The tool ' + forbidden + ' is not available in this run.' },
   ]);
+  check(exposed.includes(direct), 'model did not see the standalone HTTP tool');
   check(!exposed.some(name => name.includes(blockedTool)), 'model saw an unassigned MCP tool');
 }
 async function detached(original, action) {
@@ -547,10 +552,16 @@ try {
   env.http_proxy = env.https_proxy = env.all_proxy = fixture.base;
   stage = 'binary versions and baseline';
   const version = (await mg('version')).trim();
-  check(/^magpie 0\.1\.(4705|4723)$/.test(version), 'expected Magpie 0.1.4705 or 0.1.4723');
-  check(/^oleafly 0\.4\.13\b/.test(await run(oleafly, ['--version'])), 'expected Oleafly 0.4.13');
-  check((await run(bun, ['--version'])).trim() === '1.4.2', 'expected Bun 1.4.2');
-  pass(version + ', Oleafly 0.4.13, Bun 1.4.2 on ' + process.platform + '/' + process.arch);
+  const versions = {
+    'magpie 0.1.4705': ['0.4.13', '1.4.2'],
+    'magpie 0.1.4723': ['0.4.13', '1.4.2'],
+    'magpie 0.1.6259': ['0.4.14', '1.4.5'],
+  };
+  check(Object.hasOwn(versions, version), 'expected ' + Object.keys(versions).join(' or '));
+  const [oleaflyVersion, bunVersion] = versions[version];
+  check(/^oleafly (\d+\.\d+\.\d+)\b/.exec(await run(oleafly, ['--version']))?.[1] === oleaflyVersion, 'expected Oleafly ' + oleaflyVersion);
+  check((await run(bun, ['--version'])).trim() === bunVersion, 'expected Bun ' + bunVersion);
+  pass(version + ', Oleafly ' + oleaflyVersion + ', Bun ' + bunVersion + ' on ' + process.platform + '/' + process.arch);
   if ((linux || windows) && mode !== '--preflight') {
     stage = 'desktop-only discovery';
     await scenario(stage, () => checkDiscovery(false));
